@@ -1,14 +1,15 @@
 
 package pl.netherlist;
  
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -19,27 +20,62 @@ import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.enchantment.Enchantments;
 import org.lwjgl.glfw.GLFW;
  
-import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
  
 public class NetherListClient implements ClientModInitializer {
+    record Seen(String name, ItemStack[] gear, long time) {}
+ 
+    static final EquipmentSlot[] SLOTS = {EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+            EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND};
+    static final Map<String, Seen> visible = new LinkedHashMap<>();
+    static final Map<String, Seen> gone = new LinkedHashMap<>();
+    static final int[] ACCENTS = {0xFFFFAA00, 0xFF55FF55, 0xFF55FFFF, 0xFFFF5555, 0xFFFF55FF, 0xFF5599FF};
+    static final int[] BACKS = {0xE0181818, 0xE0101830, 0xE0241030, 0x90000000};
+    static int accent = 0, back = 0;
+    private static Object lastLevel;
+ 
     @Override
     public void onInitializeClient() {
+        load();
         KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Otwórz Ana Radar", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "Ana Radar"));
  
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            while (key.consumeClick()) {
-                if (client.player != null) client.setScreen(new ListScreen(0));
+            if (client.level != lastLevel) { // inny świat = czyścimy listy
+                lastLevel = client.level;
+                visible.clear();
+                gone.clear();
             }
+            if (client.level == null || client.player == null) return;
+ 
+            Set<String> present = new HashSet<>();
+            Map<String, Seen> now = new LinkedHashMap<>();
+            for (Player p : client.level.players()) {
+                if (p == client.player) continue;
+                String name = p.getGameProfile().getName();
+                present.add(name);
+                gone.remove(name);
+                ItemStack[] gear = new ItemStack[SLOTS.length];
+                for (int i = 0; i < SLOTS.length; i++) gear[i] = p.getItemBySlot(SLOTS[i]);
+                if (goodArmor(gear)) now.put(name, new Seen(name, gear, System.currentTimeMillis()));
+            }
+            visible.forEach((name, seen) -> {
+                if (!present.contains(name)) {
+                    gone.put(name, new Seen(name, seen.gear(), System.currentTimeMillis()));
+                }
+            });
+            visible.clear();
+            visible.putAll(now);
+ 
+            while (key.consumeClick()) client.setScreen(new RadarScreen());
         });
     }
  
-    private static final EquipmentSlot[] ARMOR = {
-            EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
- 
-    static boolean goodArmor(Player p) {
-        for (EquipmentSlot slot : ARMOR) {
-            ItemStack a = p.getItemBySlot(slot);
+    static boolean goodArmor(ItemStack[] g) {
+        for (int i = 0; i < 4; i++) {
+            ItemStack a = g[i];
             if (a.is(Items.NETHERITE_HELMET) || a.is(Items.NETHERITE_CHESTPLATE)
                     || a.is(Items.NETHERITE_LEGGINGS) || a.is(Items.NETHERITE_BOOTS)
                     || a.is(Items.DIAMOND_HELMET) || a.is(Items.DIAMOND_CHESTPLATE)
@@ -48,101 +84,165 @@ public class NetherListClient implements ClientModInitializer {
         return false;
     }
  
-    // np. "P4" albo "S5"
-    static String enchant(ItemStack stack) {
-        for (var e : stack.getEnchantments().entrySet()) {
-            if (e.getKey().is(Enchantments.PROTECTION)) return "P" + e.getIntValue();
-            if (e.getKey().is(Enchantments.SHARPNESS)) return "S" + e.getIntValue();
-        }
-        return "";
+    static Path config() {
+        return FabricLoader.getInstance().getConfigDir().resolve("anaradar.txt");
     }
  
-    static class ListScreen extends Screen {
-        private static final int ROW = 36, W = 300;
-        private int page, perPage, left;
-        private List<Player> players = List.of();
+    static void load() {
+        try {
+            String[] s = Files.readString(config()).trim().split(",");
+            accent = Math.floorMod(Integer.parseInt(s[0]), ACCENTS.length);
+            back = Math.floorMod(Integer.parseInt(s[1]), BACKS.length);
+        } catch (Exception ignored) { } // brak pliku = domyślne kolory
+    }
  
-        ListScreen(int page) {
+    static void save() {
+        try {
+            Files.writeString(config(), accent + "," + back);
+        } catch (Exception ignored) { }
+    }
+ 
+    static class Flat extends AbstractButton {
+        private final Runnable action;
+        private final boolean selected;
+ 
+        Flat(String label, int x, int y, int w, boolean selected, Runnable action) {
+            super(x, y, w, 18, Component.literal(label));
+            this.action = action;
+            this.selected = selected;
+        }
+ 
+        @Override
+        public void onPress() { action.run(); }
+ 
+        @Override
+        protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
+            int c = ACCENTS[accent];
+            g.fill(getX(), getY(), getX() + width, getY() + height,
+                    selected ? c : isHoveredOrFocused() ? 0xFF505050 : 0xFF303030);
+            g.renderOutline(getX(), getY(), width, height, c);
+            g.drawCenteredString(net.minecraft.client.Minecraft.getInstance().font, getMessage(),
+                    getX() + width / 2, getY() + 5, selected ? 0xFF000000 : 0xFFFFFFFF);
+        }
+ 
+        @Override
+        protected void updateWidgetNarration(NarrationElementOutput out) {
+            defaultButtonNarrationText(out);
+        }
+    }
+ 
+    static class RadarScreen extends Screen {
+        private static final int ROW = 36, W = 320, TOP = 56;
+        private static boolean goneTab;
+        private int page, perPage, left;
+        private List<Seen> list = List.of();
+        private String shown = "";
+ 
+        RadarScreen() {
             super(Component.literal("ANA RADAR"));
-            this.page = page;
+        }
+ 
+        private List<Seen> current() {
+            List<Seen> l = new ArrayList<>((goneTab ? gone : visible).values());
+            if (goneTab) l.sort(Comparator.comparingLong(Seen::time).reversed());
+            return l;
+        }
+ 
+        private static String names(List<Seen> l) {
+            return String.join(",", l.stream().map(Seen::name).toList());
         }
  
         @Override
         protected void init() {
-            players = minecraft.level.players().stream()
-                    .filter(p -> p != minecraft.player && goodArmor(p))
-                    .map(p -> (Player) p)
-                    .toList();
- 
+            list = current();
+            shown = names(list);
             left = width / 2 - W / 2;
-            perPage = Math.max(1, Math.min(5, (height - 70) / ROW));
-            int pages = Math.max(1, (players.size() + perPage - 1) / perPage);
+            perPage = Math.max(1, Math.min(5, (height - 90) / ROW));
+            int pages = Math.max(1, (list.size() + perPage - 1) / perPage);
             page = Math.max(0, Math.min(page, pages - 1));
  
-            for (int i = 0; i < perPage && page * perPage + i < players.size(); i++) {
-                String nick = players.get(page * perPage + i).getGameProfile().getName();
-                int y = 40 + i * ROW;
-                button("TPA", left + W - 92, y, 40, () -> command("tpa " + nick));
-                button("Stats", left + W - 48, y, 40, () -> command("stats " + nick));
+            add("Radar", left + 8, 32, 60, !goneTab, () -> { goneTab = false; page = 0; });
+            add("Zniknięci gracze", left + 72, 32, 104, goneTab, () -> { goneTab = true; page = 0; });
+            add("Kolor", left + W - 98, 32, 44, false, () -> { accent = (accent + 1) % ACCENTS.length; save(); });
+            add("Tło", left + W - 50, 32, 42, false, () -> { back = (back + 1) % BACKS.length; save(); });
+ 
+            for (int i = 0; i < perPage && page * perPage + i < list.size(); i++) {
+                String nick = list.get(page * perPage + i).name();
+                int y = TOP + 8 + i * ROW;
+                add("TPA", left + W - 92, y, 40, false, () -> command("tpa " + nick));
+                add("Stats", left + W - 48, y, 40, false, () -> command("stats " + nick));
             }
  
-            int bottom = 40 + perPage * ROW;
-            button("<", left + 8, bottom, 30, () -> minecraft.setScreen(new ListScreen(page - 1)));
-            button("Odśwież", width / 2 - 35, bottom, 70, () -> minecraft.setScreen(new ListScreen(page)));
-            button(">", left + W - 38, bottom, 30, () -> minecraft.setScreen(new ListScreen(page + 1)));
+            int bottom = TOP + perPage * ROW + 2;
+            add("<", left + 8, bottom, 30, false, () -> page--);
+            add(">", left + W - 38, bottom, 30, false, () -> page++);
+            if (goneTab) add("Wyczyść", width / 2 - 35, bottom, 70, false, gone::clear);
         }
  
-        private void button(String label, int x, int y, int w, Runnable action) {
-            addRenderableWidget(Button.builder(Component.literal(label), b -> action.run())
-                    .bounds(x, y, w, 20).build());
+        private void add(String label, int x, int y, int w, boolean selected, Runnable action) {
+            addRenderableWidget(new Flat(label, x, y, w, selected, () -> {
+                action.run();
+                if (minecraft.screen == this) rebuildWidgets();
+            }));
         }
  
         private void command(String cmd) {
-            Minecraft mc = minecraft;
-            mc.setScreen(null);
-            mc.player.connection.sendCommand(cmd);
+            var player = minecraft.player;
+            minecraft.setScreen(null);
+            player.connection.sendCommand(cmd);
+        }
+ 
+        @Override
+        public void tick() {
+            if (!names(current()).equals(shown)) rebuildWidgets();
         }
  
         @Override
         public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
-            int bottom = 40 + perPage * ROW + 26;
-            g.fill(left, 10, left + W, bottom, 0xE0181818);
-            g.fill(left, 10, left + W, 30, 0xFF2A2A2A);
+            int h = TOP + perPage * ROW + 26 - 8;
+            g.fill(left, 8, left + W, 8 + h, BACKS[back]);
+            g.fill(left, 8, left + W, 28, 0xFF252525);
+            g.fill(left, 28, left + W, 30, ACCENTS[accent]);
+            g.renderOutline(left, 8, W, h, ACCENTS[accent]);
         }
  
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
             super.render(g, mouseX, mouseY, delta);
-            g.drawCenteredString(font, title, width / 2, 16, 0xFFFFAA00);
+            g.drawCenteredString(font, title, width / 2, 14, ACCENTS[accent]);
  
-            for (int i = 0; i < perPage && page * perPage + i < players.size(); i++) {
-                Player p = players.get(page * perPage + i);
-                int y = 36 + i * ROW;
-                g.drawString(font, p.getGameProfile().getName(), left + 8, y, 0xFF55FFFF);
+            for (int i = 0; i < perPage && page * perPage + i < list.size(); i++) {
+                Seen s = list.get(page * perPage + i);
+                int y = TOP + i * ROW;
+                String label = s.name();
+                if (goneTab) label += "  (" + (System.currentTimeMillis() - s.time()) / 1000 + " s temu)";
+                g.drawString(font, label, left + 8, y, ACCENTS[accent]);
  
-                int x = left + 8;
-                for (EquipmentSlot slot : ARMOR) {
-                    item(g, p.getItemBySlot(slot), x, y + 10);
-                    x += 20;
+                for (int j = 0; j < SLOTS.length; j++) {
+                    ItemStack stack = s.gear()[j];
+                    if (stack.isEmpty()) continue;
+                    int x = left + 8 + j * 20 + (j >= 4 ? 8 : 0);
+                    g.renderItem(stack, x, y + 10);
+                    g.drawString(font, enchant(stack), x + 2, y + 27, 0xFFFFFF55);
                 }
-                ItemStack hand = p.getMainHandItem();
-                item(g, hand, x + 8, y + 10);
-                item(g, p.getOffhandItem(), x + 28, y + 10);
- 
+                ItemStack hand = s.gear()[4];
                 if (hand.getItem() instanceof SwordItem && hand.isDamageableItem()) {
                     int percent = 100 * (hand.getMaxDamage() - hand.getDamageValue()) / hand.getMaxDamage();
-                    g.drawString(font, percent + "%", x + 50, y + 14, 0xFFFFAA00);
+                    g.drawString(font, percent + "%", left + 140, y + 14, 0xFFFFAA00);
                 }
             }
-            if (players.isEmpty()) {
-                g.drawCenteredString(font, "Nikogo w pobliżu", width / 2, 45, 0xFFAAAAAA);
+            if (list.isEmpty()) {
+                g.drawCenteredString(font, goneTab ? "Nikt jeszcze nie zniknął" : "Nikogo w pobliżu",
+                        width / 2, TOP + 8, 0xFFAAAAAA);
             }
         }
  
-        private void item(GuiGraphics g, ItemStack stack, int x, int y) {
-            if (stack.isEmpty()) return;
-            g.renderItem(stack, x, y);
-            g.drawString(font, enchant(stack), x + 2, y + 17, 0xFFFFFF55);
+        static String enchant(ItemStack stack) {
+            for (var e : stack.getEnchantments().entrySet()) {
+                if (e.getKey().is(Enchantments.PROTECTION)) return "P" + e.getIntValue();
+                if (e.getKey().is(Enchantments.SHARPNESS)) return "S" + e.getIntValue();
+            }
+            return "";
         }
  
         @Override
