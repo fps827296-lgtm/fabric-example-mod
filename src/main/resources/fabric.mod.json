@@ -18,9 +18,10 @@
 		"main": [
 			"com.example.ExampleMod"
 		],
-		"pl.netherlist.NetherListClient": [
-			"com.example.client.ExampleModClient"
-		]
+		"client": [
+    "pl.netherlist.NetherListClient"
+]
+		
 	},
 	"mixins": [
 		"modid.mixins.json",
