@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"id": "modid",
 	"version": "${version}",
-	"name": "Example Mod",
+	"name": "Ana Radar",
 	"description": "This is an example description! Tell everyone what your mod is about!",
 	"authors": [
 		"Me!"
@@ -18,7 +18,7 @@
 		"main": [
 			"com.example.ExampleMod"
 		],
-		"client": [
+		"pl.netherlist.NetherListClient": [
 			"com.example.client.ExampleModClient"
 		]
 	},
