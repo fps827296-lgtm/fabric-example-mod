@@ -19,7 +19,8 @@
 			"com.example.ExampleMod"
 		],
 		"client": [
-    "pl.netherlist.NetherListClient"
+    "pl.netherlist.NetherListClient",
+    "pl.autologin.AutoLoginClient"
 ]
 		
 	},
