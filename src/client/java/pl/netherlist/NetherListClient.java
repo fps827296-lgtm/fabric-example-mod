@@ -31,9 +31,19 @@ public class NetherListClient implements ClientModInitializer {
             EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND};
     static final Map<String, Seen> visible = new LinkedHashMap<>();
     static final Map<String, Seen> gone = new LinkedHashMap<>();
-    static final int[] ACCENTS = {0xFFFFAA00, 0xFF55FF55, 0xFF55FFFF, 0xFFFF5555, 0xFFFF55FF, 0xFF5599FF};
-    static final int[] BACKS = {0xE0181818, 0xE0101830, 0xE0241030, 0x90000000};
-    static int accent = 0, back = 0;
+ 
+    // Kolorystyka: para [akcent, drugi kolor karty] -- więcej do wyboru
+    static final int[][] THEMES = {
+            {0xFFFFAA00, 0xFF3A2A00}, // pomarańcz
+            {0xFF55FF55, 0xFF153015}, // zielony
+            {0xFF55FFFF, 0xFF0F2A2A}, // cyjan
+            {0xFFFF5555, 0xFF301515}, // czerwony
+            {0xFFFF55FF, 0xFF2A1530}, // róż
+            {0xFF5599FF, 0xFF15213A}, // niebieski
+            {0xFFFFFFFF, 0xFF202020}, // biały / mono
+    };
+    static final int[] BACKS = {0xE8101010, 0xE8181830, 0xE8301830, 0x90000000};
+    static int theme = 0, back = 0;
     private static Object lastLevel;
  
     @Override
@@ -43,7 +53,7 @@ public class NetherListClient implements ClientModInitializer {
                 "Otwórz Ana Radar", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "Ana Radar"));
  
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.level != lastLevel) { // inny świat = czyścimy listy
+            if (client.level != lastLevel) {
                 lastLevel = client.level;
                 visible.clear();
                 gone.clear();
@@ -62,9 +72,7 @@ public class NetherListClient implements ClientModInitializer {
                 if (goodArmor(gear)) now.put(name, new Seen(name, gear, System.currentTimeMillis()));
             }
             visible.forEach((name, seen) -> {
-                if (!present.contains(name)) {
-                    gone.put(name, new Seen(name, seen.gear(), System.currentTimeMillis()));
-                }
+                if (!present.contains(name)) gone.put(name, new Seen(name, seen.gear(), System.currentTimeMillis()));
             });
             visible.clear();
             visible.putAll(now);
@@ -91,23 +99,21 @@ public class NetherListClient implements ClientModInitializer {
     static void load() {
         try {
             String[] s = Files.readString(config()).trim().split(",");
-            accent = Math.floorMod(Integer.parseInt(s[0]), ACCENTS.length);
+            theme = Math.floorMod(Integer.parseInt(s[0]), THEMES.length);
             back = Math.floorMod(Integer.parseInt(s[1]), BACKS.length);
-        } catch (Exception ignored) { } // brak pliku = domyślne kolory
+        } catch (Exception ignored) { }
     }
  
     static void save() {
-        try {
-            Files.writeString(config(), accent + "," + back);
-        } catch (Exception ignored) { }
+        try { Files.writeString(config(), theme + "," + back); } catch (Exception ignored) { }
     }
  
     static class Flat extends AbstractButton {
         private final Runnable action;
         private final boolean selected;
  
-        Flat(String label, int x, int y, int w, boolean selected, Runnable action) {
-            super(x, y, w, 18, Component.literal(label));
+        Flat(String label, int x, int y, int w, int h, boolean selected, Runnable action) {
+            super(x, y, w, h, Component.literal(label));
             this.action = action;
             this.selected = selected;
         }
@@ -117,30 +123,27 @@ public class NetherListClient implements ClientModInitializer {
  
         @Override
         protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
-            int c = ACCENTS[accent];
+            int c = THEMES[theme][0];
             g.fill(getX(), getY(), getX() + width, getY() + height,
-                    selected ? c : isHoveredOrFocused() ? 0xFF505050 : 0xFF303030);
+                    selected ? c : isHoveredOrFocused() ? 0xFF484848 : 0xFF2A2A2A);
             g.renderOutline(getX(), getY(), width, height, c);
             g.drawCenteredString(net.minecraft.client.Minecraft.getInstance().font, getMessage(),
-                    getX() + width / 2, getY() + 5, selected ? 0xFF000000 : 0xFFFFFFFF);
+                    getX() + width / 2, getY() + (height - 8) / 2, selected ? 0xFF000000 : 0xFFEEEEEE);
         }
  
         @Override
-        protected void updateWidgetNarration(NarrationElementOutput out) {
-            defaultButtonNarrationText(out);
-        }
+        protected void updateWidgetNarration(NarrationElementOutput out) { defaultButtonNarrationText(out); }
     }
  
     static class RadarScreen extends Screen {
-        private static final int ROW = 36, W = 320, TOP = 56;
+        private static final int CARD = 56, GAP = 6, W = 340, TOP = 60, PAD = 10;
         private static boolean goneTab;
-        private int page, perPage, left;
+        private int left, listH, maxScroll;
+        private double scroll;
         private List<Seen> list = List.of();
         private String shown = "";
  
-        RadarScreen() {
-            super(Component.literal("ANA RADAR"));
-        }
+        RadarScreen() { super(Component.literal("ANA RADAR")); }
  
         private List<Seen> current() {
             List<Seen> l = new ArrayList<>((goneTab ? gone : visible).values());
@@ -157,30 +160,31 @@ public class NetherListClient implements ClientModInitializer {
             list = current();
             shown = names(list);
             left = width / 2 - W / 2;
-            perPage = Math.max(1, Math.min(5, (height - 90) / ROW));
-            int pages = Math.max(1, (list.size() + perPage - 1) / perPage);
-            page = Math.max(0, Math.min(page, pages - 1));
+            listH = height - TOP - 36;
+            int total = list.size() * (CARD + GAP);
+            maxScroll = Math.max(0, total - listH);
+            scroll = Math.min(scroll, maxScroll);
  
-            add("Radar", left + 8, 32, 60, !goneTab, () -> { goneTab = false; page = 0; });
-            add("Zniknięci gracze", left + 72, 32, 104, goneTab, () -> { goneTab = true; page = 0; });
-            add("Kolor", left + W - 98, 32, 44, false, () -> { accent = (accent + 1) % ACCENTS.length; save(); });
-            add("Tło", left + W - 50, 32, 42, false, () -> { back = (back + 1) % BACKS.length; save(); });
+            add("Radar", left + PAD, 30, 66, !goneTab, () -> { goneTab = false; scroll = 0; });
+            add("Zniknięci gracze", left + PAD + 70, 30, 112, goneTab, () -> { goneTab = true; scroll = 0; });
+            add("Motyw", left + W - PAD - 98, 30, 46, false, () -> { theme = (theme + 1) % THEMES.length; save(); });
+            add("Tło", left + W - PAD - 48, 30, 48, false, () -> { back = (back + 1) % BACKS.length; save(); });
+            if (goneTab && !list.isEmpty())
+                add("Wyczyść listę", left + W / 2 - 50, height - 26, 100, false, gone::clear);
  
-            for (int i = 0; i < perPage && page * perPage + i < list.size(); i++) {
-                String nick = list.get(page * perPage + i).name();
-                int y = TOP + 8 + i * ROW;
-                add("TPA", left + W - 92, y, 40, false, () -> command("tpa " + nick));
-                add("Stats", left + W - 48, y, 40, false, () -> command("stats " + nick));
+            int y = TOP - (int) scroll;
+            for (Seen s : list) {
+                if (y + CARD >= TOP && y <= TOP + listH) {
+                    String nick = s.name();
+                    add("TPA", left + W - PAD - 92, y + 8, 40, false, () -> command("tpa " + nick));
+                    add("Stats", left + W - PAD - 48, y + 8, 40, false, () -> command("stats " + nick));
+                }
+                y += CARD + GAP;
             }
- 
-            int bottom = TOP + perPage * ROW + 2;
-            add("<", left + 8, bottom, 30, false, () -> page--);
-            add(">", left + W - 38, bottom, 30, false, () -> page++);
-            if (goneTab) add("Wyczyść", width / 2 - 35, bottom, 70, false, gone::clear);
         }
  
         private void add(String label, int x, int y, int w, boolean selected, Runnable action) {
-            addRenderableWidget(new Flat(label, x, y, w, selected, () -> {
+            addRenderableWidget(new Flat(label, x, y, w, 20, selected, () -> {
                 action.run();
                 if (minecraft.screen == this) rebuildWidgets();
             }));
@@ -193,47 +197,90 @@ public class NetherListClient implements ClientModInitializer {
         }
  
         @Override
+        public boolean mouseScrolled(double mx, double my, double sx, double sy) {
+            scroll = Math.max(0, Math.min(maxScroll, scroll - sy * 20));
+            rebuildWidgets();
+            return true;
+        }
+ 
+        @Override
         public void tick() {
             if (!names(current()).equals(shown)) rebuildWidgets();
         }
  
         @Override
         public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
-            int h = TOP + perPage * ROW + 26 - 8;
-            g.fill(left, 8, left + W, 8 + h, BACKS[back]);
-            g.fill(left, 8, left + W, 28, 0xFF252525);
-            g.fill(left, 28, left + W, 30, ACCENTS[accent]);
-            g.renderOutline(left, 8, W, h, ACCENTS[accent]);
+            int theme0 = THEMES[theme][0], theme1 = THEMES[theme][1];
+            int panelH = TOP + listH + 30;
+            g.fill(left, 8, left + W, 8 + panelH, BACKS[back]);
+            g.fill(left, 8, left + W, 28, theme1);
+            g.fill(left, 28, left + W, 29, theme0);
+            g.renderOutline(left, 8, W, panelH, theme0);
+ 
+            g.enableScissor(left + PAD, TOP, left + W - PAD, TOP + listH);
+            int y = TOP - (int) scroll;
+            for (Seen s : list) {
+                if (y + CARD >= TOP && y <= TOP + listH) {
+                    g.fill(left + PAD, y, left + W - PAD, y + CARD, theme1);
+                    g.renderOutline(left + PAD, y, W - PAD * 2, CARD, theme0);
+                }
+                y += CARD + GAP;
+            }
+            g.disableScissor();
+ 
+            if (maxScroll > 0) {
+                int barX = left + W - 6;
+                g.fill(barX, TOP, barX + 4, TOP + listH, 0x50FFFFFF);
+                int barH = Math.max(14, listH * listH / (listH + maxScroll));
+                int barY = TOP + (int) ((listH - barH) * (scroll / (double) maxScroll));
+                g.fill(barX, barY, barX + 4, barY + barH, theme0);
+            }
         }
  
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
-            super.render(g, mouseX, mouseY, delta);
-            g.drawCenteredString(font, title, width / 2, 14, ACCENTS[accent]);
+            int theme0 = THEMES[theme][0];
+            g.drawCenteredString(font, title, width / 2, 14, theme0);
  
-            for (int i = 0; i < perPage && page * perPage + i < list.size(); i++) {
-                Seen s = list.get(page * perPage + i);
-                int y = TOP + i * ROW;
-                String label = s.name();
-                if (goneTab) label += "  (" + (System.currentTimeMillis() - s.time()) / 1000 + " s temu)";
-                g.drawString(font, label, left + 8, y, ACCENTS[accent]);
- 
-                for (int j = 0; j < SLOTS.length; j++) {
-                    ItemStack stack = s.gear()[j];
-                    if (stack.isEmpty()) continue;
-                    int x = left + 8 + j * 20 + (j >= 4 ? 8 : 0);
-                    g.renderItem(stack, x, y + 10);
-                    g.drawString(font, enchant(stack), x + 2, y + 27, 0xFFFFFF55);
-                }
-                ItemStack hand = s.gear()[4];
-                if (hand.getItem() instanceof SwordItem && hand.isDamageableItem()) {
-                    int percent = 100 * (hand.getMaxDamage() - hand.getDamageValue()) / hand.getMaxDamage();
-                    g.drawString(font, percent + "%", left + 140, y + 14, 0xFFFFAA00);
-                }
+            g.enableScissor(left + PAD, TOP, left + W - PAD, TOP + listH);
+            int y = TOP - (int) scroll;
+            for (Seen s : list) {
+                if (y + CARD >= TOP && y <= TOP + listH) renderCard(g, s, y, theme0);
+                y += CARD + GAP;
             }
+            g.disableScissor();
+ 
+            super.render(g, mouseX, mouseY, delta);
+ 
             if (list.isEmpty()) {
                 g.drawCenteredString(font, goneTab ? "Nikt jeszcze nie zniknął" : "Nikogo w pobliżu",
-                        width / 2, TOP + 8, 0xFFAAAAAA);
+                        width / 2, TOP + 10, 0xFFAAAAAA);
+            }
+        }
+ 
+        private void renderCard(GuiGraphics g, Seen s, int y, int accent) {
+            String label = s.name();
+            if (goneTab) label += "  §7(" + (System.currentTimeMillis() - s.time()) / 1000 + " s temu)";
+            g.drawString(font, s.name(), left + PAD + 6, y + 6, accent);
+            if (goneTab) {
+                g.drawString(font, (System.currentTimeMillis() - s.time()) / 1000 + " s temu",
+                        left + PAD + 6, y + 18, 0xFFAAAAAA);
+            }
+ 
+            int x = left + PAD + 6;
+            int iy = y + (goneTab ? 32 : 24);
+            for (int j = 0; j < SLOTS.length; j++) {
+                ItemStack stack = s.gear()[j];
+                if (stack.isEmpty()) continue;
+                g.renderItem(stack, x, iy);
+                g.drawString(font, enchant(stack), x + 1, iy + 17, 0xFFFFFF55, false);
+                x += 19;
+            }
+            ItemStack hand = s.gear()[4];
+            if (hand.getItem() instanceof SwordItem && hand.isDamageableItem()) {
+                int percent = 100 * (hand.getMaxDamage() - hand.getDamageValue()) / hand.getMaxDamage();
+                int col = percent > 50 ? 0xFF55FF55 : percent > 20 ? 0xFFFFAA00 : 0xFFFF5555;
+                g.drawString(font, percent + "%", x + 4, iy + 5, col);
             }
         }
  
@@ -246,9 +293,7 @@ public class NetherListClient implements ClientModInitializer {
         }
  
         @Override
-        public boolean isPauseScreen() {
-            return false;
-        }
+        public boolean isPauseScreen() { return false; }
     }
 }
  
