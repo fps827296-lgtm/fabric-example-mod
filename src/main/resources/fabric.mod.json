@@ -18,9 +18,10 @@
 		"main": [
 			"com.example.ExampleMod"
 		],
-		"client": [
+	    "client": [
     "pl.netherlist.NetherListClient",
-    "pl.autologin.AutoLoginClient"
+    "pl.autologin.AutoLoginClient",
+    "pl.grinchradar.GrinchRadarClient"
 ]
 		
 	},
