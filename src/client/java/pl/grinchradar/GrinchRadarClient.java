@@ -2,24 +2,26 @@ package pl.grinchradar;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.lwjgl.glfw.GLFW;
 
 public class GrinchRadarClient implements ClientModInitializer {
     static boolean enabled = false;
-    // Nazwa przedmiotu do dopasowania. Zmień tutaj, jeśli event ma inną pisownię.
+    // Nazwa przedmiotu (informacyjnie - nie jest już wymagana do podświetlenia).
     static final String TARGET_NAME = "Siekiera Grincha";
 
     @Override
@@ -51,32 +53,43 @@ public class GrinchRadarClient implements ClientModInitializer {
                 if (p == mc.player) continue;
                 if (!holdsGrinchAxe(p)) continue;
 
-                double x1 = p.getBoundingBox().minX - cam.x;
-                double y1 = p.getBoundingBox().minY - cam.y;
-                double z1 = p.getBoundingBox().minZ - cam.z;
-                double x2 = p.getBoundingBox().maxX - cam.x;
-                double y2 = p.getBoundingBox().maxY - cam.y;
-                double z2 = p.getBoundingBox().maxZ - cam.z;
-
-                matrices.pushPose();
-                var consumer = bufferSource.getBuffer(RenderType.lines());
-                LevelRenderer.renderLineBox(matrices, consumer, x1, y1, z1, x2, y2, z2,
-                        1.0f, 0.1f, 0.1f, 1.0f, 0.1f, 0.1f, 1.0f);
-                matrices.popPose();
+                AABB box = p.getBoundingBox().inflate(0.05).move(-cam.x, -cam.y, -cam.z);
+                VertexConsumer consumer = bufferSource.getBuffer(RenderType.lines());
+                drawBox(matrices, consumer, box, 1f, 0.1f, 0.1f, 1f);
             }
             bufferSource.endBatch(RenderType.lines());
         });
     }
 
+    // Rysuje 12 krawędzi prostokątnego pudełka jako linie.
+    static void drawBox(PoseStack matrices, VertexConsumer consumer, AABB box, float r, float g, float b, float a) {
+        Matrix4f m = matrices.last().pose();
+        float x1 = (float) box.minX, y1 = (float) box.minY, z1 = (float) box.minZ;
+        float x2 = (float) box.maxX, y2 = (float) box.maxY, z2 = (float) box.maxZ;
+
+        float[][] pts = {
+                {x1, y1, z1}, {x2, y1, z1}, {x2, y1, z2}, {x1, y1, z2}, // dół
+                {x1, y2, z1}, {x2, y2, z1}, {x2, y2, z2}, {x1, y2, z2}  // góra
+        };
+        int[][] edges = {
+                {0,1},{1,2},{2,3},{3,0}, // dolny kwadrat
+                {4,5},{5,6},{6,7},{7,4}, // górny kwadrat
+                {0,4},{1,5},{2,6},{3,7}  // słupki
+        };
+        for (int[] e : edges) {
+            float[] p1 = pts[e[0]], p2 = pts[e[1]];
+            float nx = p2[0]-p1[0], ny = p2[1]-p1[1], nz = p2[2]-p1[2];
+            consumer.addVertex(m, p1[0], p1[1], p1[2]).setColor(r, g, b, a).setNormal(nx, ny, nz);
+            consumer.addVertex(m, p2[0], p2[1], p2[2]).setColor(r, g, b, a).setNormal(nx, ny, nz);
+        }
+    }
+
     static boolean holdsGrinchAxe(Player p) {
-        ItemStack main = p.getMainHandItem();
-        ItemStack off = p.getOffhandItem();
-        return isGrinchAxe(main) || isGrinchAxe(off);
+        return isGrinchAxe(p.getMainHandItem()) || isGrinchAxe(p.getOffhandItem());
     }
 
     static boolean isGrinchAxe(ItemStack stack) {
-        // Podświetla każdą złotą siekierę tego typu - nazwaną "Siekiera Grincha"
-        // albo bez nazwy (ta sama tekstura/model, np. po wyczyszczeniu nazwy w kowadle).
+        // Podświetla każdą złotą siekierę - nazwaną "Siekiera Grincha" albo bez nazwy.
         return stack.is(Items.GOLDEN_AXE);
     }
 }
