@@ -20,7 +20,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.CoreShaders;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -91,7 +91,7 @@ public class GrinchRadarClient implements ClientModInitializer {
             Vec3 cam = context.camera().getPosition();
             float[] col = COLORS[colorIndex];
  
-            RenderSystem.setShader(GameRenderer::getPositionColorShader);
+            RenderSystem.setShader(CoreShaders.POSITION_COLOR);
             RenderSystem.disableDepthTest(); // żeby było widać przez ściany
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
